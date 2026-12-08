@@ -141,16 +141,25 @@ RUN set "PATH=C:\Git\cmd;%PATH%" \
     && (if exist C:\vcpkg\downloads rmdir /s /q C:\vcpkg\downloads) \
     && (if exist C:\vcpkg\packages rmdir /s /q C:\vcpkg\packages)
 
-# Install Microsoft Build of OpenJDK 17. Microsoft publishes a SHA-256 for it.
-ENV JDK17_SHA512 391836ae41b75890ac92ef83939488ab4ceff7e3067d085e4e204b994d61abde0f32ac7a1bc1b41ea14fccd15d267e88ff4149aafba8fccee5eb4ea85676a56b
+# Install Microsoft Build of OpenJDK 17.0.21.1-1, Microsoft's 27 November
+# re-issue of 17.0.21.1 with an updated cacerts. Microsoft publishes a SHA-256
+# for it.
+# Fail if the JDK trusts any root that OpenJDK's CheckCerts program reports
+# for the eMudhra compromise (CVE-2026-114820, https://openjdk.org/emudhra).
+ENV JDK17_SHA512 604c1f88bf682175ea6e2302d13340920af7b42916ae21683c7bc5d74f457e3134bd1bd58a902758e586348664e3476d711c6ccc6f51036d9dc37a133bef3b30
 RUN powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
-    $f = Join-Path $Env:TEMP 'microsoft-jdk-17.0.20.1-windows-x64.msi'; \
-    Invoke-WebRequest -UseBasicParsing -Uri https://aka.ms/download-jdk/microsoft-jdk-17.0.20.1-windows-x64.msi -OutFile $f; \
-    if ((Get-FileHash $f -Algorithm sha512).Hash -ne $Env:JDK17_SHA512) { throw 'microsoft-jdk-17.0.20.1-windows-x64.msi SHA-512 mismatch' }; \
+    $f = Join-Path $Env:TEMP 'microsoft-jdk-17.0.21.1-1-windows-x64.msi'; \
+    Invoke-WebRequest -UseBasicParsing -Uri https://aka.ms/download-jdk/microsoft-jdk-17.0.21.1-1-windows-x64.msi -OutFile $f; \
+    if ((Get-FileHash $f -Algorithm sha512).Hash -ne $Env:JDK17_SHA512) { throw 'microsoft-jdk-17.0.21.1-1-windows-x64.msi SHA-512 mismatch' }; \
     $p = Start-Process msiexec.exe -ArgumentList '/i', $f, 'INSTALLDIR=C:\Java\jdk17\', '/quiet', '/norestart' -Wait -PassThru; \
     if (($p.ExitCode -ne 0) -and ($p.ExitCode -ne 3010)) { throw ('msiexec exited with ' + $p.ExitCode) }; \
     if (-not (Test-Path C:\Java\jdk17\bin\javac.exe)) { throw 'JDK 17 installation failed' }; \
-    Remove-Item $f -Force"
+    Remove-Item $f -Force; \
+    $list = C:\Java\jdk17\bin\keytool.exe -list -v -cacerts -storepass changeit; \
+    if ($LASTEXITCODE -ne 0) { throw ('keytool could not list cacerts: ' + ($list -join ' ')) }; \
+    if (-not ($list | Select-String -Pattern 'Owner: ')) { throw 'keytool listed no certificates' }; \
+    $bad = $list | Select-String -Pattern 'Owner: .*CN=(emSign ECC Root CA - G3|AAA Certificate Services|emSign Root CA - G1|emSign Root CA - G2)'; \
+    if ($bad) { throw ('cacerts still trusts ' + ($bad.Line -join '; ')) }"
 
 # Install Apache Maven 3.9.15. The ASF publishes this SHA-512.
 ENV MAVEN_SHA512 251c676eb88684d6dd86c666817979d256a335c31ad34ab0e1df17eeca1cd504a6c890e906a46d04e51cc7a4fb02f33a75971ef750558034e0a81c257be02267
