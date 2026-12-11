@@ -53,6 +53,14 @@ on:
 
 permissions: {}
 
+# As in the Linux "Build" workflow, a new push to a fork's branch cancels the
+# run for the previous push. Runs in apache/hadoop are never cancelled.
+concurrency:
+  group: >-
+    build-windows
+    ${{ github.repository == 'apache/hadoop' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   resolve:
     name: Find the build image
@@ -79,7 +87,7 @@ jobs:
 
       # The tag must change whenever the image would, so it hashes every file
       # the Dockerfile copies, and fails if the Dockerfile copies one that is
-      # not in this list. The Dockerfile pins its base image by digest.
+      # not in this list, or does not pin its base image by digest.
       - name: Compute the image tag
         id: tag
         shell: bash
@@ -93,11 +101,16 @@ jobs:
             pkg-resolver/install-pip.ps1
             pkg-resolver/requirements-windows.txt
           )
-          if grep -qE '^(COPY|ADD)[[:space:]].*\\$' Dockerfile_windows_10; then
+          if ! grep -qE '^ARG WINDOWS_BASE_IMAGE=[^[:space:]]+@sha256:[0-9a-f]{64}[[:space:]]*$' Dockerfile_windows_10; then
+            echo "::error::Pin the default WINDOWS_BASE_IMAGE in Dockerfile_windows_10 by digest, so that the image tag changes with it"
+            exit 1
+          fi
+          # Instructions start at column 0; indented lines continue a RUN.
+          if grep -qiE '^(COPY|ADD)[[:space:]].*\\[[:space:]]*$' Dockerfile_windows_10; then
             echo "::error::Write each COPY and ADD in Dockerfile_windows_10 on one line, so this job can check its sources"
             exit 1
           fi
-          unhashed=$(awk '/^(COPY|ADD)[ \t]/ { for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' Dockerfile_windows_10 |
+          unhashed=$(awk '/^[^ \t]/ && (toupper($1) == "COPY" || toupper($1) == "ADD") { for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' Dockerfile_windows_10 |
             while read -r f; do printf '%s\n' "${inputs[@]}" | grep -qxF -- "$f" || echo "$f"; done)
           if [ -n "$unhashed" ]; then
             echo "::error::Add these files that Dockerfile_windows_10 copies to the inputs of the image tag: $unhashed"
@@ -159,11 +172,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # A second run that needs the same image waits instead of building it too,
-    # and a new push never cancels a half-built image.
-    concurrency:
-      group: build-windows-image-${{ needs.resolve.outputs.tag }}
-      cancel-in-progress: false
     outputs:
       image: ${{ steps.push.outputs.image }}
     defaults:
@@ -183,6 +191,7 @@ jobs:
             .github/actions/start_windows_docker
 
       - name: Start Docker
+        timeout-minutes: 15
         uses: ./.github/actions/start_windows_docker
 
       - name: Build the image
@@ -249,6 +258,7 @@ jobs:
           "LOGS=$root\logs" >> $env:GITHUB_ENV
 
       - name: Start Docker
+        timeout-minutes: 15
         uses: ./.github/actions/start_windows_docker
 
       - name: Restore the Maven repository
@@ -311,9 +321,10 @@ jobs:
           $rc = $LASTEXITCODE
           if ($rc -ne 3) { Write-Host "::error title=infra::The image did not start under Hyper-V isolation either (exit code $rc)"; exit 1 }
           "ISOLATION=hyperv" >> $env:GITHUB_ENV
+          exit 0
 
-      # The step only records the script's exit code; the next steps check the
-      # results, so they still run after a step timeout.
+      # The step only records the script's exit code. "Check the results"
+      # decides whether the job passes, and runs after a step timeout too.
       - name: Build Hadoop and run the tests in the container
         id: build
         timeout-minutes: 240
@@ -334,6 +345,7 @@ jobs:
           $rc = $LASTEXITCODE
           Write-Host "win-ci-build.cmd exited with $rc"
           "CONTAINER_RC=$rc" >> $env:GITHUB_ENV
+          exit 0
 
       # After a step timeout the container keeps running without its client.
       - name: Stop leftover containers
@@ -346,7 +358,7 @@ jobs:
 
       # Guards against a green run that tested nothing: the distribution must
       # contain the native binaries, the smoke test must log that hadoop.dll
-      # loaded, and every listed test class must have a report.
+      # loaded, and every listed test class must have run tests.
       - name: Check the results
         if: always() && steps.build.outcome != 'skipped'
         run: |
@@ -375,11 +387,12 @@ jobs:
           foreach ($r in (Get-ChildItem -Path $reports -Recurse -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue | Sort-Object Name)) {
             try { $s = ([xml](Get-Content -Raw $r.FullName)).testsuite } catch { continue }
             if (-not $s) { continue }
-            $seen += ($s.name -split '\.')[-1]
+            # A class whose tests were all skipped did not run.
+            if ([int]$s.tests - [int]$s.skipped -gt 0) { $seen += ($s.name -split '\.')[-1] }
             $rows += "| $($s.name) | $([int]$s.tests) | $([int]$s.failures) | $([int]$s.errors) | $([int]$s.skipped) |"
           }
           $notRun = @($expected | Where-Object { $_ -notin $seen })
-          if ($notRun) { $problems += "no test report for: $($notRun -join ', ')" }
+          if ($notRun) { $problems += "no tests ran in: $($notRun -join ', ')" }
 
           $md = @('### Build (Windows)', '',
             "Image ``$env:IMAGE``, pulled in $env:PULL_MINUTES min, $env:ISOLATION isolation.", '',

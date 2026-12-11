@@ -76,8 +76,10 @@ IF ERRORLEVEL 8 (
 CD /D "%WIN_CI_WORK%" || (SET "WIN_CI_RC=93" & GOTO :end)
 
 @REM Not MAVEN_ARGS: Maven 3.9 reads that variable itself, so the arguments
-@REM would be passed twice.
-SET "HADOOP_MVN_ARGS=--batch-mode --no-transfer-progress -Pnative-win -Duse.platformToolsetVersion=v142 -Drequire.openssl -Drequire.test.libhadoop -Dshell-executable=C:\Git\bin\bash.exe -Dopenssl.prefix=C:\vcpkg\installed\x64-windows -Dwindows.cmake.prefix.path=C:\vcpkg\installed\x64-windows -Dwindows.cmake.toolchain.file=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -Dwindows.cmake.build.type=RelWithDebInfo -Dwindows.build.hdfspp.dll=off -Dwindows.no.sasl=on -Dmaven.test.failure.ignore=false"
+@REM would be passed twice. The settings file and the aether options match the
+@REM Linux CI (MAVEN_ARGS in .github/workflows/tmpl_build_and_test.yml):
+@REM Maven Central through Google's mirror, and retries on download errors.
+SET "HADOOP_MVN_ARGS=--batch-mode --no-transfer-progress --settings %WIN_CI_SRC%\.github\maven\google-mirror-settings.xml -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000 -Pnative-win -Duse.platformToolsetVersion=v142 -Drequire.openssl -Drequire.test.libhadoop -Dshell-executable=C:\Git\bin\bash.exe -Dopenssl.prefix=C:\vcpkg\installed\x64-windows -Dwindows.cmake.prefix.path=C:\vcpkg\installed\x64-windows -Dwindows.cmake.toolchain.file=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -Dwindows.cmake.build.type=RelWithDebInfo -Dwindows.build.hdfspp.dll=off -Dwindows.no.sasl=on -Dmaven.test.failure.ignore=false"
 
 CALL :log Building Hadoop
 CALL mvn %HADOOP_MVN_ARGS% clean install -DskipTests -Pdist,yarn-ui -Dmaven.javadoc.skip=true
